@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: https://api.mojogroup.online/
+        NEXT_PUBLIC_API_URL: https://teacher.mojogroup.online/
     container_name: teacher-dashboard
     restart: unless-stopped
     environment:

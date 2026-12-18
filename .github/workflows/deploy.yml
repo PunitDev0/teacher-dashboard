@@ -33,7 +33,7 @@ jobs:
 
       - name: Build Next.js app
         env:
-          NEXT_PUBLIC_API_URL: https://api.mojogroup.online/
+          NEXT_PUBLIC_API_URL: https://teacher.mojogroup.online/
           NEXT_TELEMETRY_DISABLED: "1"
         run: npm run build
 
@@ -64,7 +64,6 @@ jobs:
               git init
             fi
             git fetch --depth 1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${DEPLOY_BRANCH}"
-            git checkout -B "${DEPLOY_BRANCH}" FETCH_HEAD
+            git checkout -f -B "${DEPLOY_BRANCH}" FETCH_HEAD
             git reset --hard FETCH_HEAD
-            chmod +x deploy/deploy.sh
             bash deploy/deploy.sh
