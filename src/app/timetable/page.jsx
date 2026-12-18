@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, api, to12h } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -153,9 +154,50 @@ const DEMO_TIMETABLE = [
   { day: "Saturday", period: 2, time: "08:45 AM - 09:30 AM", className: "Grade 12", sectionName: "Section A", subjectName: "Board Prep Doubt Session", room: "Room 204", strength: 42 },
 ];
 
+const DAY_FULL = { Mon: "Monday", Tue: "Tuesday", Wed: "Wednesday", Thu: "Thursday", Fri: "Friday", Sat: "Saturday" };
+
 export default function TimetablePage() {
   const [activeTab, setActiveTab] = useState("all");
   const [currentDay, setCurrentDay] = useState("Monday");
+  const [timetable, setTimetable] = useState(DEMO_TIMETABLE);
+  const [periodTimings, setPeriodTimings] = useState(PERIOD_TIMINGS);
+
+  // Real login: this teacher's periods from the institute timetable + period timings
+  useEffect(() => {
+    const session = getSession();
+    if (session.demo) return;
+    setTimetable([]);
+    const { institutionId, staffId } = session;
+    Promise.all([
+      api("/api/timetable", { query: { instituteId: institutionId } }),
+      api("/api/schedule-config", { query: { instituteId: institutionId } }).catch(() => ({ data: {} })),
+    ])
+      .then(([tt, cfg]) => {
+        const slots = (cfg.data?.timeSlots || []).filter((sl) => !sl.isBreak);
+        const timing = slots.map((sl, i) => ({
+          period: i + 1,
+          time: `${to12h(sl.startTime)} - ${to12h(sl.endTime)}`,
+          label: sl.label || `Period ${i + 1}`,
+        }));
+        const mine = (tt.data || []).filter((e) => e.teacherId === staffId);
+        const maxPeriod = Math.max(timing.length, ...mine.map((e) => e.period), 0);
+        for (let p = timing.length + 1; p <= maxPeriod; p++) timing.push({ period: p, time: "", label: `Period ${p}` });
+        setPeriodTimings(timing.length ? timing : PERIOD_TIMINGS);
+        setTimetable(
+          mine.map((e) => ({
+            day: DAY_FULL[e.day] || e.day,
+            period: e.period,
+            time: timing.find((t) => t.period === e.period)?.time || "",
+            className: e.className,
+            sectionName: e.sectionName && e.sectionName !== "Unknown" ? `Section ${e.sectionName}` : "",
+            subjectName: e.subjectName,
+            room: "Classroom",
+            strength: "—",
+          }))
+        );
+      })
+      .catch((e) => console.error("Failed to load timetable:", e.message));
+  }, []);
 
   useEffect(() => {
     const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -169,13 +211,13 @@ export default function TimetablePage() {
 
   const groupedTimetable = {};
   DAYS.forEach((d) => (groupedTimetable[d] = {}));
-  DEMO_TIMETABLE.forEach((item) => {
+  timetable.forEach((item) => {
     if (groupedTimetable[item.day]) {
       groupedTimetable[item.day][item.period] = item;
     }
   });
 
-  const todaysClasses = DEMO_TIMETABLE.filter((c) => c.day === currentDay).sort(
+  const todaysClasses = timetable.filter((c) => c.day === currentDay).sort(
     (a, b) => a.period - b.period
   );
   const nextClass = todaysClasses[0] || null;
@@ -326,7 +368,7 @@ export default function TimetablePage() {
 
           <div className="text-xs font-normal text-[#8E8A80]">
             Total Allocated Periods:{" "}
-            <span className="text-[#1F1E1D] font-medium">{DEMO_TIMETABLE.length} / week</span>
+            <span className="text-[#1F1E1D] font-medium">{timetable.length} / week</span>
           </div>
         </div>
 
@@ -358,7 +400,7 @@ export default function TimetablePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ECE7DE] text-xs font-normal">
-                  {PERIOD_TIMINGS.map((slot) => {
+                  {periodTimings.map((slot) => {
                     if (slot.period === "break") {
                       return (
                         <tr key="break" className="bg-[#FEF5E7]/50">
@@ -420,7 +462,7 @@ export default function TimetablePage() {
                                   </span>
                                   <span className="text-[10px] text-[#8E8A80] font-normal flex items-center gap-0.5">
                                     <MapPin className="w-2.5 h-2.5 text-[#8E8A80]" />
-                                    {entry.room.replace("Room ", "R")}
+                                    {String(entry.room || "").replace("Room ", "R")}
                                   </span>
                                 </div>
                                 <p className="font-normal text-[#1F1E1D] text-[11.5px] leading-snug line-clamp-2">
@@ -444,7 +486,7 @@ export default function TimetablePage() {
           <div className="space-y-4">
             {(() => {
               const selectedDay = activeTab === "today" ? currentDay : activeTab;
-              const entries = DEMO_TIMETABLE.filter((e) => e.day === selectedDay).sort(
+              const entries = timetable.filter((e) => e.day === selectedDay).sort(
                 (a, b) => a.period - b.period
               );
 

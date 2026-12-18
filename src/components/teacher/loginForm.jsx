@@ -23,76 +23,55 @@ const DEFAULT_STAFF_DATA = {
 
 export function TeacherLoginForm() {
   const [show, setShow] = React.useState(false)
-  const [employeeId, setEmployeeId] = React.useState("EMP-2025-00025")
-  const [password, setPassword] = React.useState("••••••••")
+  const [employeeId, setEmployeeId] = React.useState("")
+  const [password, setPassword] = React.useState("")
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState("")
   const [success, setSuccess] = React.useState("")
   const router = useRouter()
 
+  const startSession = (token, staff) => {
+    localStorage.setItem("staffToken", token)
+    localStorage.setItem("staffData", JSON.stringify(staff))
+    document.cookie = `staffToken=${token}; path=/; max-age=604800`
+    setSuccess("Login successful! Redirecting to dashboard...")
+    router.push("/students")
+  }
+
   const handleLogin = async (e) => {
     if (e) e.preventDefault()
     setError("")
-    setSuccess("Login successful! Redirecting to dashboard...")
-    setLoading(true)
+    setSuccess("")
+    const trimmedId = employeeId.trim()
+    if (!trimmedId || !password) {
+      setError("Please enter your Employee ID and password.")
+      return
+    }
 
+    setLoading(true)
     try {
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/"
-      const trimmedId = employeeId.trim()
-
-      // Attempt backend auth if custom credentials are typed
-      if (trimmedId && password && password !== "••••••••") {
-        try {
-          const { data } = await axios.post(
-            `${apiUrl.replace(/\/+$/, "")}/api/staff/portal/login`,
-            { employeeId: trimmedId, password },
-            { headers: { "Content-Type": "application/json" }, timeout: 4000 }
-          )
-
-          if (data?.token) {
-            localStorage.setItem("staffToken", data.token)
-            localStorage.setItem("staffData", JSON.stringify(data.staff || DEFAULT_STAFF_DATA))
-            document.cookie = `staffToken=${data.token}; path=/; max-age=604800`
-            router.push("/students")
-            return
-          }
-        } catch (apiErr) {
-          console.warn("Backend auth failed or unreachable, falling back to direct login:", apiErr?.message)
-        }
-      }
-
-      // Seamless Direct Login fallback
-      localStorage.setItem("staffToken", DEFAULT_STAFF_TOKEN)
-      document.cookie = `staffToken=${DEFAULT_STAFF_TOKEN}; path=/; max-age=604800`
-      localStorage.setItem(
-        "staffData",
-        JSON.stringify({
-          ...DEFAULT_STAFF_DATA,
-          employeeId: trimmedId || DEFAULT_STAFF_DATA.employeeId,
-        })
+      const { data } = await axios.post(
+        `${apiUrl.replace(/\/+$/, "")}/api/staff/portal/login`,
+        { employeeId: trimmedId, password },
+        { headers: { "Content-Type": "application/json" }, timeout: 8000 }
       )
-
-      router.push("/students")
-
-      // Ensure navigation completes
-      setTimeout(() => {
-        if (typeof window !== "undefined" && window.location.pathname === "/login") {
-          window.location.href = "/students"
-        }
-      }, 300)
+      if (!data?.token) throw new Error("No token received")
+      startSession(data.token, data.staff || DEFAULT_STAFF_DATA)
     } catch (err) {
-      console.error("Login unexpected error:", err)
-      localStorage.setItem("staffToken", DEFAULT_STAFF_TOKEN)
-      window.location.href = "/students"
+      setError(
+        err.response?.data?.message ||
+          (err.response ? "Login failed. Please check your credentials." : "Cannot reach the server. Please try again later.")
+      )
     } finally {
       setLoading(false)
     }
   }
 
-  const fillDemoCredentials = () => {
-    setEmployeeId("EMP-2025-00025")
-    setPassword("teacher@123")
+  // Explicit demo access (dashboard runs on demo data)
+  const handleDemoLogin = () => {
     setError("")
+    startSession(DEFAULT_STAFF_TOKEN, DEFAULT_STAFF_DATA)
   }
 
   return (
@@ -182,7 +161,7 @@ export function TeacherLoginForm() {
           </div>
         )}
 
-        {/* Direct Login Button */}
+        {/* Login Button */}
         <button
           type="submit"
           disabled={loading}
@@ -198,15 +177,15 @@ export function TeacherLoginForm() {
           )}
         </button>
 
-        {/* Demo Account Quick-Fill Chip */}
+        {/* Demo Account Chip */}
         <div className="pt-2 text-center">
           <button
             type="button"
-            onClick={fillDemoCredentials}
+            onClick={handleDemoLogin}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-normal text-[#4f5dfb] bg-[#4f5dfb]/5 hover:bg-[#4f5dfb]/10 transition border border-[#4f5dfb]/15 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Use Demo Faculty (EMP-2025-00025)</span>
+            <span>Continue as Demo Faculty (EMP-2025-00025)</span>
           </button>
         </div>
       </form>

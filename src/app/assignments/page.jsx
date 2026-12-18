@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, api, fmtDate } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -163,9 +164,102 @@ export default function AssignmentsPage() {
     description: "",
   });
 
+  // ── Real login: the teacher's class-sections (from subject allocations) and their assignments ──
+  const session = useMemo(() => getSession(), []);
+  const live = !session.demo;
+  const [classOptions, setClassOptions] = useState([]); // [{ value, label, classId, className, sectionId, sectionName, subject, students }]
+  const [apiError, setApiError] = useState("");
+
+  const toRow = (a, opt) => ({
+    id: a._id,
+    title: a.title,
+    description: a.description || "",
+    className: opt?.label || `${a.className} ${a.sectionName}`.trim(),
+    class: opt?.label || a.className,
+    subject: a.subject,
+    dueDate: fmtDate(a.dueDate),
+    dueTime: "11:59 PM",
+    totalStudents: a.total || opt?.students || 0,
+    submittedCount: a.submitted || 0,
+    evaluatedCount: a.status === "completed" ? a.submitted || 0 : 0,
+    status: a.status === "completed" ? "Evaluated" : "Active",
+    maxMarks: 20,
+    attachment: null,
+    submissions: [],
+  });
+
+  useEffect(() => {
+    if (!live) return;
+    setAssignments([]);
+    (async () => {
+      const { institutionId, staffId } = session;
+      const allocRes = await api("/api/subject-allocation", { query: { institutionId } });
+      const mine = (allocRes.data || []).filter((a) => (a.teacherId?._id || a.teacherId) === staffId);
+      const options = await Promise.all(
+        [...new Map(mine.map((a) => [a.sectionId, a])).values()].map(async (a) => {
+          const count = await api("/api/students", { query: { institutionId, sectionId: a.sectionId, limit: 1 } })
+            .then((r) => r.count || 0)
+            .catch(() => 0);
+          return {
+            value: `${a.classId?._id}|${a.sectionId}`,
+            label: `${a.classId?.name} - Section ${a.sectionName}`,
+            classId: a.classId?._id,
+            className: a.classId?.name,
+            sectionId: a.sectionId,
+            sectionName: a.sectionName,
+            subject: a.subjectId?.name || "",
+            students: count,
+          };
+        })
+      );
+      setClassOptions(options);
+      if (options[0]) setForm((f) => ({ ...f, class: options[0].value, subject: options[0].subject }));
+
+      const res = await api("/api/assignments", { query: { institutionId } });
+      const byKey = new Map(options.map((o) => [o.value, o]));
+      setAssignments(
+        (res.data || [])
+          .filter((a) => byKey.has(`${a.classId}|${a.sectionId}`))
+          .map((a) => toRow(a, byKey.get(`${a.classId}|${a.sectionId}`)))
+      );
+    })().catch((e) => setApiError(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, session]);
+
   const handleCreateAssignment = (e) => {
     e.preventDefault();
     if (!form.title || !form.dueDate) return;
+    if (live) {
+      const opt = classOptions.find((o) => o.value === form.class);
+      if (!opt) {
+        setApiError("Choose a class and section you teach.");
+        return;
+      }
+      setApiError("");
+      api("/api/assignments", {
+        method: "POST",
+        body: {
+          title: form.title,
+          description: form.description,
+          institutionId: session.institutionId,
+          classId: opt.classId,
+          className: opt.className,
+          sectionId: opt.sectionId,
+          sectionName: opt.sectionName,
+          subject: form.subject || opt.subject,
+          dueDate: form.dueDate,
+          total: opt.students,
+          createdBy: session.staffId,
+        },
+      })
+        .then((res) => {
+          setAssignments((prev) => [toRow(res.data, opt), ...prev]);
+          setIsCreateOpen(false);
+          setForm((f) => ({ ...f, title: "", dueDate: "", description: "" }));
+        })
+        .catch((err) => setApiError(err.message));
+      return;
+    }
 
     const newAssignment = {
       id: `asg-${Date.now()}`,
@@ -223,11 +317,14 @@ export default function AssignmentsPage() {
   const totalEvaluated = assignments.filter((a) => a.status === "Evaluated").length;
   const totalSubmissions = assignments.reduce((acc, a) => acc + a.submittedCount, 0);
   const totalExpected = assignments.reduce((acc, a) => acc + a.totalStudents, 0);
-  const avgSubmissionRate = Math.round((totalSubmissions / totalExpected) * 100);
+  const avgSubmissionRate = totalExpected ? Math.round((totalSubmissions / totalExpected) * 100) : 0;
 
   return (
     <Layout>
       <div className="space-y-4 w-full pb-8 min-w-0">
+        {apiError && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{apiError}</div>
+        )}
         
         {/* ── HEADER ── */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -495,12 +592,27 @@ export default function AssignmentsPage() {
                   <Label className="text-xs text-[#6E6A60] font-normal">Class &amp; Section</Label>
                   <select
                     value={form.class}
-                    onChange={(e) => setForm({ ...form, class: e.target.value })}
+                    onChange={(e) => {
+                      const opt = classOptions.find((o) => o.value === e.target.value);
+                      setForm({ ...form, class: e.target.value, ...(opt ? { subject: opt.subject } : {}) });
+                    }}
                     className="w-full text-xs rounded-xl border border-[#E0DBD0] bg-[#FBF9F4] h-8.5 px-3 mt-1 outline-none text-[#1F1E1D]"
                   >
-                    <option value="Grade 10A">Grade 10 - Section A</option>
-                    <option value="Grade 11B">Grade 11 - Section B</option>
-                    <option value="Grade 12A">Grade 12 - Section A</option>
+                    {live ? (
+                      classOptions.length ? (
+                        classOptions.map((o) => (
+                          <option key={o.value} value={o.value}>{o.label}</option>
+                        ))
+                      ) : (
+                        <option value="">No classes allocated to you</option>
+                      )
+                    ) : (
+                      <>
+                        <option value="Grade 10A">Grade 10 - Section A</option>
+                        <option value="Grade 11B">Grade 11 - Section B</option>
+                        <option value="Grade 12A">Grade 12 - Section A</option>
+                      </>
+                    )}
                   </select>
                 </div>
 

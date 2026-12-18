@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, loadMyClass, fmtDate } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -303,6 +304,43 @@ export default function StudentsPage() {
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
 
+  // Real login: students of the teacher's class-teacher section(s)
+  useEffect(() => {
+    if (getSession().demo) return;
+    setStudents([]);
+    loadMyClass()
+      .then(({ students: list }) =>
+        setStudents(
+          list.map((st) => ({
+            _id: st.id,
+            id: st.id,
+            name: st.name,
+            rollNumber: st.rollNumber || st.studentCode || "—",
+            rollNo: st.rollNumber || "",
+            email: st.email || "",
+            phone: st.phone || "—",
+            className: st.className,
+            classId: st.classId,
+            sectionName: st.sectionName ? `Section ${st.sectionName}` : "",
+            sectionId: st.sectionId,
+            academicYear: st.academicYear,
+            status: "Active",
+            gender: st.gender || "—",
+            dob: st.dateOfBirth ? fmtDate(st.dateOfBirth) : "—",
+            bloodGroup: st.bloodGroup || "—",
+            address: st.address || "—",
+            parentName: st.parentName || "—",
+            parentPhone: st.parentPhone || "—",
+            parentRelation: "Father",
+            attendanceRate: st.attendanceRate ?? 0,
+            gpa: "—",
+            house: "—",
+          }))
+        )
+      )
+      .catch((e) => console.error("Failed to load students:", e.message));
+  }, []);
+
   const classes = useMemo(() => {
     const list = [...new Set(students.map((s) => s.className))];
     return list.sort();
@@ -331,9 +369,9 @@ export default function StudentsPage() {
 
   const maleCount = students.filter((s) => s.gender === "Male").length;
   const femaleCount = students.filter((s) => s.gender === "Female").length;
-  const avgAttendance = Math.round(
-    students.reduce((acc, s) => acc + s.attendanceRate, 0) / students.length
-  );
+  const avgAttendance = students.length
+    ? Math.round(students.reduce((acc, s) => acc + s.attendanceRate, 0) / students.length)
+    : 0;
 
   return (
     <Layout>

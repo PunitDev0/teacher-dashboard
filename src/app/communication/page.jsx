@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, api, fmtDate } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -205,6 +206,32 @@ export default function CommunicationPage() {
     message: "",
   });
 
+  // ── Real login: school notices come from /api/announcements (parent messaging has no backend yet) ──
+  const session = useMemo(() => getSession(), []);
+  const live = !session.demo;
+  const [apiError, setApiError] = useState("");
+  const CATEGORY = { Homework: "Academic", Academic: "Academic", "Attendance Alert": "General", Disciplinary: "General" };
+  const toNotice = (n) => ({
+    id: n._id,
+    title: n.title,
+    target: "All students & parents",
+    date: fmtDate(n.date),
+    type: n.category,
+    status: "Published",
+    body: n.message,
+  });
+
+  useEffect(() => {
+    if (!live) return;
+    setMessages([]);
+    setSelectedMessage(null);
+    setNotices([]);
+    api("/api/announcements", { query: { institutionId: session.institutionId } })
+      .then((res) => setNotices((res.data || []).map(toNotice)))
+      .catch((e) => setApiError(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
+
   const handleSelectMessage = (msg) => {
     setSelectedMessage(msg);
     // Mark as read
@@ -238,6 +265,27 @@ export default function CommunicationPage() {
   const handleCreateNotice = (e) => {
     e.preventDefault();
     if (!noticeForm.title || !noticeForm.message) return;
+    if (live) {
+      setApiError("");
+      api("/api/announcements", {
+        method: "POST",
+        body: {
+          institutionId: session.institutionId,
+          title: noticeForm.title.slice(0, 100),
+          message: noticeForm.message.slice(0, 500),
+          category: CATEGORY[noticeForm.type] || "General",
+        },
+      })
+        .then((res) => {
+          setNotices((prev) => [toNotice(res.data), ...prev]);
+          setIsNoticeModalOpen(false);
+          setNoticePage(1);
+          setNoticeForm((f) => ({ ...f, title: "", message: "" }));
+          setActiveTab("notices");
+        })
+        .catch((err) => setApiError(err.message));
+      return;
+    }
 
     const newNotice = {
       id: `not-${Date.now()}`,
@@ -292,6 +340,9 @@ export default function CommunicationPage() {
   return (
     <Layout>
       <div className="space-y-5 w-full pb-8 min-w-0">
+        {apiError && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{apiError}</div>
+        )}
         
         {/* ── HEADER ── */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

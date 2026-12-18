@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, api, fmtDate } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -145,9 +146,113 @@ export default function LeavesPage() {
     substitute: "Mrs. Sunita Rao (PGT Math)",
   });
 
+  // ── Real login: leave history, balance (from the staff leave quota) and attendance log ──
+  const session = useMemo(() => getSession(), []);
+  const live = !session.demo;
+  const [punchRecords, setPunchRecords] = useState(RECENT_PUNCH_RECORDS);
+  const [balance, setBalance] = useState({ casual: { left: 8, total: 12, used: 4 }, sick: { left: 7, total: 10, used: 3 } });
+  const [apiError, setApiError] = useState("");
+
+  // UI leave types <-> backend leave types
+  const TO_API = {
+    "Casual Leave (CL)": "Casual Leave",
+    "Medical Leave (ML)": "Sick Leave",
+    "Academic / Duty Leave": "Other",
+    "Short Leave (2 Hours)": "Other",
+  };
+  const FROM_API = { "Casual Leave": "Casual Leave (CL)", "Sick Leave": "Medical Leave (ML)", Other: "Academic / Duty Leave" };
+
+  const toRow = (lv) => {
+    const [reason, substitute] = String(lv.reason || "").split(" | Substitute: ");
+    return {
+      id: lv._id,
+      type: FROM_API[lv.leaveType] || lv.leaveType,
+      fromDate: fmtDate(lv.startDate),
+      toDate: fmtDate(lv.endDate),
+      days: lv.totalDays,
+      reason,
+      substitute: substitute || "—",
+      status: lv.status === "Pending" ? "Pending Review" : lv.status,
+      appliedOn: fmtDate(lv.appliedDate || lv.createdAt),
+      approvedBy: lv.approvedBy
+        ? `${lv.approvedBy.firstName || ""} ${lv.approvedBy.lastName || ""}`.trim()
+        : lv.status === "Pending"
+          ? "Awaiting Approval"
+          : "—",
+    };
+  };
+
+  const loadLeaves = () =>
+    Promise.all([
+      api("/api/leaves", { query: { staffId: session.staffId } }),
+      api(`/api/staff/${session.staffId}`),
+    ]).then(([lv, staff]) => {
+      const list = (lv.data || []).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      setLeaves(list.map(toRow));
+      const year = new Date().getFullYear();
+      const usedOf = (type) =>
+        list
+          .filter((l) => l.leaveType === type && l.status === "Approved" && new Date(l.startDate).getFullYear() === year)
+          .reduce((sum, l) => sum + (l.totalDays || 0), 0);
+      const quota = staff.data?.leaveQuota || {};
+      const casual = { total: Number(quota.casual ?? 12), used: usedOf("Casual Leave") };
+      const sick = { total: Number(quota.sick ?? 10), used: usedOf("Sick Leave") };
+      setBalance({
+        casual: { ...casual, left: Math.max(0, casual.total - casual.used) },
+        sick: { ...sick, left: Math.max(0, sick.total - sick.used) },
+      });
+    });
+
+  useEffect(() => {
+    if (!live) return;
+    setLeaves([]);
+    setPunchRecords([]);
+    loadLeaves().catch((e) => setApiError(e.message));
+    // Attendance marked by the office for this staff member
+    api("/api/attendance/staff", { query: { institutionId: session.institutionId } })
+      .then((res) =>
+        setPunchRecords(
+          (res.data || [])
+            .filter((a) => (a.staffId?._id || a.staffId) === session.staffId)
+            .sort((a, b) => new Date(b.date) - new Date(a.date))
+            .map((a) => ({
+              date: fmtDate(a.date),
+              day: new Date(a.date).toLocaleDateString("en-US", { weekday: "long" }),
+              punchIn: "-",
+              punchOut: "-",
+              status: a.status === "Present" ? "On Time" : a.status === "Leave" ? a.leaveType || "Leave" : a.status,
+              workingHours: a.status === "Half Day" ? "Half day" : a.status === "Present" ? "Full day" : "-",
+            }))
+        )
+      )
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
+
   const handleApplyLeave = (e) => {
     e.preventDefault();
     if (!form.reason) return;
+    if (live) {
+      setApiError("");
+      api("/api/leaves", {
+        method: "POST",
+        body: {
+          staffId: session.staffId,
+          leaveType: TO_API[form.type] || "Other",
+          startDate: form.fromDate,
+          endDate: form.toDate,
+          reason: form.substitute ? `${form.reason} | Substitute: ${form.substitute}` : form.reason,
+        },
+      })
+        .then(() => loadLeaves())
+        .then(() => {
+          setIsModalOpen(false);
+          setLeavePage(1);
+          setForm((f) => ({ ...f, reason: "" }));
+        })
+        .catch((err) => setApiError(err.message));
+      return;
+    }
 
     const newLeave = {
       id: `lv-${Date.now()}`,
@@ -185,13 +290,13 @@ export default function LeavesPage() {
   const leaveEndIdx = Math.min(leaveStartIdx + LEAVE_PAGE_SIZE, leaves.length);
 
   // Biometric Logs Pagination Calculations
-  const punchTotalPages = Math.ceil(RECENT_PUNCH_RECORDS.length / PUNCH_PAGE_SIZE) || 1;
-  const paginatedPunch = RECENT_PUNCH_RECORDS.slice(
+  const punchTotalPages = Math.ceil(punchRecords.length / PUNCH_PAGE_SIZE) || 1;
+  const paginatedPunch = punchRecords.slice(
     (punchPage - 1) * PUNCH_PAGE_SIZE,
     punchPage * PUNCH_PAGE_SIZE
   );
   const punchStartIdx = (punchPage - 1) * PUNCH_PAGE_SIZE;
-  const punchEndIdx = Math.min(punchStartIdx + PUNCH_PAGE_SIZE, RECENT_PUNCH_RECORDS.length);
+  const punchEndIdx = Math.min(punchStartIdx + PUNCH_PAGE_SIZE, punchRecords.length);
 
   return (
     <Layout>
@@ -226,16 +331,20 @@ export default function LeavesPage() {
           </div>
         </div>
 
+        {apiError && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{apiError}</div>
+        )}
+
         {/* ── LEAVE BALANCE TILES ── */}
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
           <Card className="rounded-2xl border-[#ECE7DE] shadow-xs p-4 bg-white text-left">
             <span className="text-xs font-normal text-[#8E8A80]">Casual Leave (CL)</span>
             <div className="flex items-baseline justify-between mt-1">
               <p className="text-2xl font-normal text-[#1F1E1D]">
-                8 <span className="text-xs text-[#8E8A80] font-normal">/ 12 remaining</span>
+                {balance.casual.left} <span className="text-xs text-[#8E8A80] font-normal">/ {balance.casual.total} remaining</span>
               </p>
               <span className="text-[11px] text-[#2D6A4F] bg-[#E8F5E9] px-2 py-0.5 rounded-full border border-[#C8E6C9]">
-                4 Used
+                {balance.casual.used} Used
               </span>
             </div>
           </Card>
@@ -244,10 +353,10 @@ export default function LeavesPage() {
             <span className="text-xs font-normal text-[#8E8A80]">Medical Leave (ML)</span>
             <div className="flex items-baseline justify-between mt-1">
               <p className="text-2xl font-normal text-[#1F1E1D]">
-                7 <span className="text-xs text-[#8E8A80] font-normal">/ 10 remaining</span>
+                {balance.sick.left} <span className="text-xs text-[#8E8A80] font-normal">/ {balance.sick.total} remaining</span>
               </p>
               <span className="text-[11px] text-[#B45309] bg-[#FEF5E7] px-2 py-0.5 rounded-full border border-[#FDE68A]">
-                3 Used
+                {balance.sick.used} Used
               </span>
             </div>
           </Card>
@@ -471,10 +580,10 @@ export default function LeavesPage() {
               <div>
                 Showing{" "}
                 <span className="font-medium text-[#1F1E1D]">
-                  {RECENT_PUNCH_RECORDS.length === 0 ? 0 : punchStartIdx + 1}
+                  {punchRecords.length === 0 ? 0 : punchStartIdx + 1}
                 </span>{" "}
                 to <span className="font-medium text-[#1F1E1D]">{punchEndIdx}</span> of{" "}
-                <span className="font-medium text-[#1F1E1D]">{RECENT_PUNCH_RECORDS.length}</span> punch logs
+                <span className="font-medium text-[#1F1E1D]">{punchRecords.length}</span> punch logs
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -541,8 +650,8 @@ export default function LeavesPage() {
                   onChange={(e) => setForm({ ...form, type: e.target.value })}
                   className="w-full text-xs rounded-xl border border-[#E0DBD0] bg-[#FBF9F4] h-9 px-3 mt-1 outline-none text-[#1F1E1D]"
                 >
-                  <option value="Casual Leave (CL)">Casual Leave (CL) - 8 Remaining</option>
-                  <option value="Medical Leave (ML)">Medical Leave (ML) - 7 Remaining</option>
+                  <option value="Casual Leave (CL)">Casual Leave (CL) - {balance.casual.left} Remaining</option>
+                  <option value="Medical Leave (ML)">Medical Leave (ML) - {balance.sick.left} Remaining</option>
                   <option value="Academic / Duty Leave">Academic / Duty Leave (Conference/Workshop)</option>
                   <option value="Short Leave (2 Hours)">Short Leave (2 Hours)</option>
                 </select>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, api } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -110,6 +111,89 @@ export default function ExamsPage() {
 
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const session = useMemo(() => getSession(), []);
+  const live = !session.demo;
+
+  // Real login: one row per (exam x subject the teacher teaches in that class),
+  // students of the teacher's sections, and marks already entered.
+  useEffect(() => {
+    if (!live) return;
+    setExams([]);
+    setStudents([]);
+    setAllocations([]);
+    setMarksMap({});
+    (async () => {
+      const { institutionId, staffId } = session;
+      const [allocRes, examRes, marksRes] = await Promise.all([
+        api("/api/subject-allocation", { query: { institutionId } }),
+        api("/api/staff/portal/exams"),
+        api("/api/staff/portal/exams-marks"),
+      ]);
+      const mine = (allocRes.data || []).filter((a) => (a.teacherId?._id || a.teacherId) === staffId);
+      setAllocations(
+        mine.map((a) => ({
+          _id: a._id,
+          classId: { _id: a.classId?._id, name: a.classId?.name },
+          sectionName: `Section ${a.sectionName}`,
+          subjectId: { _id: a.subjectId?._id, name: a.subjectId?.name },
+        }))
+      );
+
+      const today = new Date().toISOString().slice(0, 10);
+      const rows = [];
+      for (const exam of examRes.data || []) {
+        for (const a of mine.filter((m) => m.classId?._id === exam.classId)) {
+          const subject = a.subjectId?.name;
+          const schedule = exam.schedules.find((sc) => sc.subject === subject);
+          const date = schedule?.date || exam.date;
+          const totalMarks = schedule?.maxMarks || 100;
+          rows.push({
+            _id: `${exam._id}|${subject}|${a.sectionId}`,
+            examId: exam._id,
+            name: `${exam.term} (${exam.type})`,
+            classId: `${exam.classId}|${a.sectionId}`,
+            className: `${exam.className} (Section ${a.sectionName})`,
+            term: exam.term,
+            session: exam.session,
+            date,
+            totalMarks,
+            passingMarks: Math.round(totalMarks * 0.33),
+            subjectName: subject,
+            status: exam.published ? "Published" : date > today ? "Upcoming" : "Active",
+          });
+        }
+      }
+      setExams(rows);
+
+      // Students of every section the teacher teaches
+      const sections = [...new Map(mine.map((a) => [a.sectionId, a])).values()];
+      const lists = await Promise.all(
+        sections.map((a) =>
+          api("/api/students", { query: { institutionId, sectionId: a.sectionId, limit: 500 } }).then((r) =>
+            (r.data || []).map((st) => ({
+              id: st._id,
+              classId: `${a.classId?._id}|${a.sectionId}`,
+              name: `${st.firstName} ${st.lastName}`.trim(),
+              rollNo: st.academicDetails?.admissionNumber || "",
+              className: a.classId?.name,
+              sectionName: `Section ${a.sectionName}`,
+            }))
+          )
+        )
+      );
+      setStudents(lists.flat());
+
+      // Marks already saved: key = rowId-studentId
+      const map = {};
+      for (const row of rows) {
+        for (const m of (marksRes.data || []).filter((m) => m.examId === row.examId && m.subject === row.subjectName)) {
+          map[`${row._id}-${m.studentId}`] = m.marksObtained;
+        }
+      }
+      setMarksMap(map);
+    })().catch((e) => setSaveError(e.message));
+  }, [live, session]);
 
   const handleMarkInput = (examId, studentId, value, max) => {
     const num = value === "" ? "" : Math.max(0, Math.min(max, Number(value) || 0));
@@ -120,6 +204,33 @@ export default function ExamsPage() {
   };
 
   const handleSaveMarks = () => {
+    if (live && selectedExam) {
+      const payload = examStudentsList
+        .filter((st) => marksMap[`${selectedExam._id}-${st.id}`] !== undefined && marksMap[`${selectedExam._id}-${st.id}`] !== "")
+        .map((st) => ({
+          examId: selectedExam.examId,
+          subject: selectedExam.subjectName,
+          studentId: st.id,
+          studentName: st.name,
+          marksObtained: Number(marksMap[`${selectedExam._id}-${st.id}`]),
+          createdBy: session.staffId,
+          institutionId: session.institutionId,
+        }));
+      if (!payload.length) {
+        setSaveError("Enter at least one mark before saving.");
+        return;
+      }
+      setIsSaving(true);
+      setSaveError("");
+      api("/api/staff/portal/exams-marks", { method: "POST", body: payload })
+        .then(() => {
+          setSaveSuccessMsg(`Saved marks for ${payload.length} student(s).`);
+          setTimeout(() => setSaveSuccessMsg(""), 3000);
+        })
+        .catch((e) => setSaveError(e.message))
+        .finally(() => setIsSaving(false));
+      return;
+    }
     setIsSaving(true);
     setTimeout(() => {
       setIsSaving(false);
@@ -132,7 +243,7 @@ export default function ExamsPage() {
     const examStudents = students.filter((s) => s.classId === exam.classId);
     let csvContent = "data:text/csv;charset=utf-8,Roll No,Student Name,Class,Section,Max Marks,Marks Obtained,Grade,Status\n";
     examStudents.forEach((st) => {
-      const mark = marksMap[`${exam._id}-${st.id}`] ?? Math.floor(75 + ((st.name.charCodeAt(0) * 7) % 23));
+      const mark = marksMap[`${exam._id}-${st.id}`] ?? (live ? "" : Math.floor(75 + ((st.name.charCodeAt(0) * 7) % 23)));
       const grade = mark >= 90 ? "A+" : mark >= 80 ? "A" : mark >= 70 ? "B+" : mark >= 60 ? "B" : "C";
       const status = mark >= (exam.passingMarks || 40) ? "Passed" : "Needs Improvement";
       csvContent += `${st.rollNo || ""},"${st.name}","${st.className}","${st.sectionName}",${exam.totalMarks},${mark},${grade},${status}\n`;
@@ -183,7 +294,7 @@ export default function ExamsPage() {
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
-              onClick={() => handleDownloadMarksheet(exams[0])}
+              onClick={() => exams[0] && handleDownloadMarksheet(exams[0])}
               className="rounded-full border-[#E0DBD0] text-[#1F1E1D] hover:bg-[#F3EFE6] text-xs font-normal h-8.5 px-4 shadow-xs"
             >
               <Download className="w-3.5 h-3.5 mr-1.5 text-[#8E8A80]" />
@@ -191,6 +302,10 @@ export default function ExamsPage() {
             </Button>
           </div>
         </div>
+
+        {saveError && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{saveError}</div>
+        )}
 
         {/* ── STAT STRIP ── */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

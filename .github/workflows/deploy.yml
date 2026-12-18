@@ -1,0 +1,70 @@
+name: Deploy Teacher Portal to Hostinger VPS
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-teacher-dashboard
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Build Next.js app
+        env:
+          NEXT_PUBLIC_API_URL: https://api.mojogroup.online/
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+  deploy:
+    name: Deploy to Hostinger VPS
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Sync & Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEPLOY_BRANCH: ${{ github.ref_name }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          command_timeout: 15m
+          script_stop: true
+          envs: GITHUB_TOKEN,GITHUB_REPOSITORY,DEPLOY_BRANCH
+          script: |
+            set -euo pipefail
+            mkdir -p /opt/teacher-dashboard
+            cd /opt/teacher-dashboard
+            git config --global --add safe.directory /opt/teacher-dashboard
+            if [ ! -d ".git" ]; then
+              git init
+            fi
+            git fetch --depth 1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${DEPLOY_BRANCH}"
+            git checkout -B "${DEPLOY_BRANCH}" FETCH_HEAD
+            git reset --hard FETCH_HEAD
+            chmod +x deploy/deploy.sh
+            bash deploy/deploy.sh

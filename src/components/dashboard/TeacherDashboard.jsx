@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useState, useEffect } from "react"
+import { getSession, api, to12h, fmtDate } from "@/lib/teacher-api"
 import Link from "next/link"
 import {
   Calendar,
@@ -49,7 +50,7 @@ export default function TeacherDashboard() {
   }, [])
 
   // Today's schedule data
-  const todayClasses = [
+  const [todayClasses, setTodayClasses] = useState([
     {
       period: "Period 1",
       time: "09:00 AM - 09:45 AM",
@@ -90,7 +91,7 @@ export default function TeacherDashboard() {
       attendanceMarked: false,
       studentsCount: 34,
     },
-  ]
+  ])
 
   // Recent student homework submissions
   const [recentSubmissions, setRecentSubmissions] = useState([
@@ -134,7 +135,7 @@ export default function TeacherDashboard() {
   ])
 
   // Class performance & attendance benchmarks
-  const classProgress = [
+  const [classProgress, setClassProgress] = useState([
     {
       className: "Grade 10A",
       subject: "Mathematics",
@@ -167,7 +168,141 @@ export default function TeacherDashboard() {
       totalStudents: 34,
       avgScore: "79.2%",
     },
-  ]
+  ])
+
+  // Headline numbers (demo values until a real login replaces them)
+  const [live, setLive] = useState(false)
+  const [summary, setSummary] = useState({
+    session: "2025–26",
+    classesToday: 4,
+    completed: 2,
+    upcoming: 2,
+    totalStudents: 142,
+    sections: 4,
+    attendancePct: "96.4%",
+    attendanceNote: "137 of 142 marked present",
+    pending: "28 Submissions",
+    pendingNote: "Needs review & evaluation",
+    active: { title: "Advanced Algebra • Grade 11B", detail: "Room 204 • 10:00 AM - 10:45 AM • 34 Students" },
+    intro: "Period 2 (Grade 11B) is active in Room 204.",
+  })
+
+  // ── Real login: today's periods, class stats, attendance and homework from the backend ──
+  useEffect(() => {
+    const session = getSession()
+    if (session.demo) return
+    setLive(true)
+    setTodayClasses([])
+    setClassProgress([])
+    setRecentSubmissions([])
+    const { institutionId, staffId } = session
+    const today = new Date()
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`
+    const dayKey = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][today.getDay()]
+    const nowMin = today.getHours() * 60 + today.getMinutes()
+    const toMin = (hhmm) => (hhmm ? Number(hhmm.split(":")[0]) * 60 + Number(hhmm.split(":")[1]) : null)
+
+    ;(async () => {
+      const [tt, cfg, allocRes, asgRes, marksRes] = await Promise.all([
+        api("/api/timetable", { query: { instituteId: institutionId } }),
+        api("/api/schedule-config", { query: { instituteId: institutionId } }).catch(() => ({ data: {} })),
+        api("/api/subject-allocation", { query: { institutionId } }),
+        api("/api/assignments", { query: { institutionId } }),
+        api("/api/staff/portal/exams-marks").catch(() => ({ data: [] })),
+      ])
+      const slots = (cfg.data?.timeSlots || []).filter((sl) => !sl.isBreak)
+      const mine = (allocRes.data || []).filter((a) => (a.teacherId?._id || a.teacherId) === staffId)
+      const sections = [...new Map(mine.map((a) => [a.sectionId, a])).values()]
+
+      // Students + today's attendance per section
+      const perSection = await Promise.all(
+        sections.map(async (a) => {
+          const [studentsRes, attRes] = await Promise.all([
+            api("/api/students", { query: { institutionId, sectionId: a.sectionId, limit: 1 } }).catch(() => ({ count: 0 })),
+            api("/api/attendance/student", { query: { institutionId, sectionId: a.sectionId } }).catch(() => ({ data: [] })),
+          ])
+          const records = attRes.data || []
+          const attended = records.filter((r) => r.status === "Present" || r.status === "Late").length
+          const todayRecs = records.filter((r) => String(r.date).slice(0, 10) === todayIso || new Date(r.date).toDateString() === today.toDateString())
+          return {
+            a,
+            count: studentsRes.count || 0,
+            attendancePct: records.length ? Math.round((attended / records.length) * 100) : 0,
+            todayMarked: todayRecs.length,
+            todayPresent: todayRecs.filter((r) => r.status === "Present" || r.status === "Late").length,
+          }
+        })
+      )
+      const countBySection = new Map(perSection.map((p) => [p.a.sectionId, p.count]))
+      const label = (a) => `${a.classId?.name} - ${a.sectionName}`
+
+      // Today's periods
+      const periods = (tt.data || [])
+        .filter((e) => e.teacherId === staffId && e.day === dayKey)
+        .sort((x, y) => x.period - y.period)
+        .map((e) => {
+          const slot = slots[e.period - 1]
+          const start = toMin(slot?.startTime)
+          const end = toMin(slot?.endTime)
+          const status = start == null ? "Upcoming" : nowMin >= end ? "Completed" : nowMin >= start ? "In Progress" : "Upcoming"
+          return {
+            period: `Period ${e.period}`,
+            time: slot ? `${to12h(slot.startTime)} - ${to12h(slot.endTime)}` : "",
+            subject: e.subjectName,
+            classSection: `${e.className} ${e.sectionName && e.sectionName !== "Unknown" ? e.sectionName : ""}`.trim(),
+            room: "Classroom",
+            status,
+            attendanceMarked: perSection.find((p) => p.a.sectionId === e.sectionId)?.todayMarked > 0,
+            studentsCount: countBySection.get(e.sectionId) || 0,
+          }
+        })
+      setTodayClasses(periods)
+
+      // Homework of my sections
+      const myKeys = new Set(sections.map((a) => `${a.classId?._id}|${a.sectionId}`))
+      const myAssignments = (asgRes.data || []).filter((x) => myKeys.has(`${x.classId}|${x.sectionId}`))
+      const pending = myAssignments.filter((x) => x.status !== "completed")
+
+      // Per-section benchmarks
+      const marks = marksRes.data || []
+      setClassProgress(
+        perSection.map((p) => {
+          const secAsg = myAssignments.filter((x) => x.sectionId === p.a.sectionId)
+          const subjMarks = marks.filter((m) => m.subject === p.a.subjectId?.name)
+          const avg = subjMarks.length ? subjMarks.reduce((sum, m) => sum + m.marksObtained, 0) / subjMarks.length : null
+          return {
+            className: label(p.a),
+            subject: p.a.subjectId?.name || "",
+            attendance: p.attendancePct,
+            syllabus: secAsg.length ? Math.round((secAsg.filter((x) => x.status === "completed").length / secAsg.length) * 100) : 0,
+            totalStudents: p.count,
+            avgScore: avg == null ? "—" : `${avg.toFixed(1)}`,
+          }
+        })
+      )
+
+      const totalStudents = perSection.reduce((sum, p) => sum + p.count, 0)
+      const marked = perSection.reduce((sum, p) => sum + p.todayMarked, 0)
+      const present = perSection.reduce((sum, p) => sum + p.todayPresent, 0)
+      const active = periods.find((p) => p.status === "In Progress") || periods.find((p) => p.status === "Upcoming")
+      setSummary({
+        session: mine[0]?.academicYear || "—",
+        classesToday: periods.length,
+        completed: periods.filter((p) => p.status === "Completed").length,
+        upcoming: periods.filter((p) => p.status !== "Completed").length,
+        totalStudents,
+        sections: sections.length,
+        attendancePct: marked ? `${Math.round((present / marked) * 1000) / 10}%` : "—",
+        attendanceNote: marked ? `${present} of ${marked} marked present today` : "No attendance marked today",
+        pending: `${pending.length} Homework`,
+        pendingNote: pending.length ? `Next due ${fmtDate(pending.map((x) => x.dueDate).sort()[0])}` : "Nothing pending",
+        active: active
+          ? { title: `${active.subject} • ${active.classSection}`, detail: `${active.time || active.period} • ${active.studentsCount} Students` }
+          : { title: "No more lectures today", detail: "Enjoy your day!" },
+        intro: active ? `${active.period} (${active.classSection}) is ${active.status === "In Progress" ? "in progress" : "next"}.` : "",
+      })
+    })().catch((e) => console.error("Failed to load dashboard:", e.message))
+  }, [])
 
   return (
     <div className="space-y-5 sm:space-y-6 w-full pb-8 min-w-0">
@@ -177,13 +312,13 @@ export default function TeacherDashboard() {
           <div className="space-y-1.5 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EFECE5] text-xs font-normal text-[#6E6A60]">
               <span className="w-2 h-2 rounded-full bg-[#F5A623]" />
-              <span>Academic Session 2025–26 • Faculty Portal</span>
+              <span>Academic Session {summary.session} • Faculty Portal</span>
             </div>
             <h1 className="text-2xl sm:text-3xl lg:text-[30px] font-normal text-[#1F1E1D] tracking-tight">
               Hello, {teacher.name} 👋
             </h1>
             <p className="text-[#8A857B] text-xs sm:text-sm font-normal leading-relaxed">
-              What do you want to teach today? You have <span className="font-medium text-[#1F1E1D]">4 lectures</span> scheduled. Period 2 (Grade 11B) is active in Room 204.
+              What do you want to teach today? You have <span className="font-medium text-[#1F1E1D]">{summary.classesToday} lectures</span> scheduled. {summary.intro}
             </p>
           </div>
 
@@ -217,11 +352,11 @@ export default function TeacherDashboard() {
                   Active Lecture
                 </span>
                 <span className="text-xs font-normal text-[#1F1E1D]">
-                  Advanced Algebra • Grade 11B
+                  {summary.active.title}
                 </span>
               </div>
               <p className="text-[11px] font-normal text-[#8A857B] mt-0.5">
-                Room 204 • 10:00 AM - 10:45 AM • 34 Students
+                {summary.active.detail}
               </p>
             </div>
           </div>
@@ -257,11 +392,11 @@ export default function TeacherDashboard() {
             </span>
           </div>
           <div className="text-2xl sm:text-3xl font-normal text-[#1F1E1D] tracking-tight">
-            4 Classes
+            {summary.classesToday} Classes
           </div>
           <div className="text-xs font-normal text-[#8A857B] mt-1 flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-[#F5A623]" />
-            <span>2 completed, 2 upcoming</span>
+            <span>{summary.completed} completed, {summary.upcoming} upcoming</span>
           </div>
         </div>
 
@@ -276,11 +411,11 @@ export default function TeacherDashboard() {
             </span>
           </div>
           <div className="text-2xl sm:text-3xl font-normal text-[#1F1E1D] tracking-tight">
-            142 Students
+            {summary.totalStudents} Students
           </div>
           <div className="text-xs font-normal text-[#8A857B] mt-1 flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            <span>Across 4 grade sections</span>
+            <span>Across {summary.sections} grade sections</span>
           </div>
         </div>
 
@@ -291,15 +426,15 @@ export default function TeacherDashboard() {
               <UserCheck size={19} />
             </div>
             <span className="text-[10px] font-normal px-2 py-0.5 rounded-full bg-[#FEF5E7] text-[#B45309] border border-[#FDE68A]">
-              +2.1%
+              Today
             </span>
           </div>
           <div className="text-2xl sm:text-3xl font-normal text-[#1F1E1D] tracking-tight">
-            96.4%
+            {summary.attendancePct}
           </div>
           <div className="text-xs font-normal text-[#8A857B] mt-1 flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-[#F5A623]" />
-            <span>137 of 142 marked present</span>
+            <span>{summary.attendanceNote}</span>
           </div>
         </div>
 
@@ -314,11 +449,11 @@ export default function TeacherDashboard() {
             </span>
           </div>
           <div className="text-2xl sm:text-3xl font-normal text-[#1F1E1D] tracking-tight">
-            28 Submissions
+            {summary.pending}
           </div>
           <div className="text-xs font-normal text-[#8A857B] mt-1 flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-            <span>Needs review & evaluation</span>
+            <span>{summary.pendingNote}</span>
           </div>
         </div>
       </div>
@@ -472,7 +607,7 @@ export default function TeacherDashboard() {
 
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px] font-normal text-[#6E6A60]">
-                      <span>Syllabus Completion</span>
+                      <span>{live ? "Homework Completed" : "Syllabus Completion"}</span>
                       <span className="text-[#1F1E1D] font-medium">{item.syllabus}%</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-[#EFECE5] overflow-hidden">

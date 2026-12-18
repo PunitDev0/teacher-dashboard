@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect } from "react";
 import Layout from "@/components/Layout/Layout";
+import { getSession, api, loadMyClass, fmtTime } from "@/lib/teacher-api";
 import {
   Card,
   CardContent,
@@ -104,6 +105,87 @@ export default function AttendancePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [teacherName, setTeacherName] = useState("Dr. Sarah Jenkins");
+  const [classInfo, setClassInfo] = useState(ASSIGNED_CLASS_TEACHER);
+  const [saveError, setSaveError] = useState("");
+  const session = useMemo(() => getSession(), []);
+  const live = !session.demo;
+
+  // Real login: the class-teacher section and its students
+  useEffect(() => {
+    if (!live) return;
+    setStudents([]);
+    setAttendance({});
+    loadMyClass()
+      .then(({ students: list, classes }) => {
+        const cls = classes[0];
+        const sec = cls?.sections?.[0];
+        setClassInfo({
+          className: cls?.className || "No class assigned",
+          sectionName: sec ? `Section ${sec.name}` : "",
+          display: cls ? `${cls.className} - Section ${sec?.name ?? ""}` : "No class assigned",
+          room: "Classroom",
+          academicYear: list[0]?.academicYear || "—",
+          totalStudents: list.length,
+        });
+        setStudents(
+          list.map((st) => ({
+            id: st.id,
+            name: st.name,
+            rollNo: st.rollNumber || st.studentCode || "",
+            className: st.className,
+            sectionName: st.sectionName ? `Section ${st.sectionName}` : "",
+            parentPhone: "",
+            classId: st.classId,
+            sectionId: st.sectionId,
+          }))
+        );
+      })
+      .catch((e) => setSaveError(e.message));
+  }, [live]);
+
+  // Real login: attendance already marked for the selected date
+  useEffect(() => {
+    if (!live || !students.length) return;
+    const sectionIds = [...new Set(students.map((st) => st.sectionId))];
+    Promise.all(
+      sectionIds.map((sectionId) =>
+        api("/api/staff/portal/students/attendance", { query: { date: selectedDate, sectionId } })
+      )
+    )
+      .then((results) => {
+        const map = {};
+        results.flatMap((r) => r.data || []).forEach((rec) => {
+          map[rec.student._id] = {
+            status: rec.status.toLowerCase() === "leave" ? "absent" : rec.status.toLowerCase(),
+            time: fmtTime(rec.updatedAt),
+            reason: rec.remarks || "",
+          };
+        });
+        setAttendance(map);
+      })
+      .catch((e) => setSaveError(e.message));
+  }, [live, students, selectedDate]);
+
+  // Save one mark to the backend (real login only)
+  const saveMark = (studentId, status, reason = "") => {
+    if (!live) return;
+    const st = students.find((s) => s.id === studentId);
+    if (!st) return;
+    setSaveError("");
+    api("/api/staff/portal/students/attendance", {
+      method: "POST",
+      body: {
+        studentId,
+        classId: st.classId,
+        sectionId: st.sectionId,
+        date: selectedDate,
+        status: status.charAt(0).toUpperCase() + status.slice(1),
+        remarks: reason,
+        markedBy: session.staffId,
+        InstitutionId: session.institutionId,
+      },
+    }).catch((e) => setSaveError(`Could not save attendance for ${st.name}: ${e.message}`));
+  };
 
   useEffect(() => {
     try {
@@ -134,10 +216,11 @@ export default function AttendancePage() {
       ...prev,
       [studentId]: {
         status,
-        time: status === "present" ? "07:55 AM" : status === "late" ? "08:15 AM" : "-",
+        time: live ? fmtTime(new Date()) : status === "present" ? "07:55 AM" : status === "late" ? "08:15 AM" : "-",
         reason: "",
       },
     }));
+    saveMark(studentId, status);
   };
 
   const handleSaveAbsentReason = (e) => {
@@ -152,6 +235,7 @@ export default function AttendancePage() {
         reason: `${reasonCategory}: ${reasonNotes || "Parent confirmed"}`,
       },
     }));
+    saveMark(activeStudentForReason.id, "absent", `${reasonCategory}: ${reasonNotes || "Parent confirmed"}`);
 
     setActiveStudentForReason(null);
     setReasonNotes("");
@@ -162,9 +246,10 @@ export default function AttendancePage() {
     filteredStudents.forEach((st) => {
       updated[st.id] = {
         status: "present",
-        time: "07:55 AM",
+        time: live ? fmtTime(new Date()) : "07:55 AM",
         reason: "",
       };
+      saveMark(st.id, "present");
     });
     setAttendance(updated);
   };
@@ -193,7 +278,7 @@ export default function AttendancePage() {
   const presentCount = Object.values(attendance).filter((a) => a.status === "present").length;
   const absentCount = Object.values(attendance).filter((a) => a.status === "absent").length;
   const lateCount = Object.values(attendance).filter((a) => a.status === "late").length;
-  const attendancePercent = Math.round((presentCount / students.length) * 100);
+  const attendancePercent = students.length ? Math.round((presentCount / students.length) * 100) : 0;
 
   return (
     <Layout>
@@ -210,7 +295,7 @@ export default function AttendancePage() {
             </div>
             <h1 className="text-xl sm:text-2xl font-normal text-[#1F1E1D] tracking-tight flex items-center gap-2">
               <UserCheck className="h-6 w-6 text-[#1F1E1D]" />
-              Classroom Attendance — {ASSIGNED_CLASS_TEACHER.display}
+              Classroom Attendance — {classInfo.display}
             </h1>
             <p className="text-xs font-normal text-[#8E8A80] mt-0.5">
               Live morning roll-call, absentee reason tracking, and automated parent SMS notifications
@@ -234,6 +319,10 @@ export default function AttendancePage() {
           </div>
         </div>
 
+        {saveError && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{saveError}</div>
+        )}
+
         {/* ── ASSIGNED CLASS TEACHER BANNER ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-white border border-[#ECE7DE] shadow-xs">
           <div className="flex items-center gap-3">
@@ -243,14 +332,14 @@ export default function AttendancePage() {
             <div className="text-left">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-semibold text-[#1F1E1D]">
-                  {ASSIGNED_CLASS_TEACHER.display}
+                  {classInfo.display}
                 </span>
                 <span className="text-[10.5px] px-2.5 py-0.5 rounded-full bg-[#E8F5E9] text-[#2D6A4F] border border-[#C8E6C9] font-medium">
                   Your Assigned Class
                 </span>
               </div>
               <p className="text-xs text-[#8E8A80] mt-0.5">
-                Class Teacher: <strong className="text-[#1F1E1D] font-medium">{teacherName}</strong> • {ASSIGNED_CLASS_TEACHER.room} • Academic Session {ASSIGNED_CLASS_TEACHER.academicYear}
+                Class Teacher: <strong className="text-[#1F1E1D] font-medium">{teacherName}</strong> • {classInfo.room} • Academic Session {classInfo.academicYear}
               </p>
             </div>
           </div>
@@ -297,7 +386,7 @@ export default function AttendancePage() {
           <div className="flex items-center gap-2 overflow-x-auto scrollbar-none py-0.5">
             <div className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#1F1E1D] text-white border border-[#1F1E1D] shadow-xs flex items-center gap-1.5 shrink-0">
               <GraduationCap className="w-3.5 h-3.5 text-[#F5A623]" />
-              <span>{ASSIGNED_CLASS_TEACHER.display} (Your Class • {students.length} Students)</span>
+              <span>{classInfo.display} (Your Class • {students.length} Students)</span>
             </div>
           </div>
 
