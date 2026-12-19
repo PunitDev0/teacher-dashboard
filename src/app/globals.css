@@ -126,3 +126,9 @@ label:not([class*="bg-"]):not([class*="text-white"]) {
   color: #000000 !important;
 }
 
+/* Prevent Radix Dialog/Sheet/DropdownMenu from ever leaving body pointer-events stuck as none */
+body {
+  pointer-events: auto !important;
+}
+
+
