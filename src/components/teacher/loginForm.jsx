@@ -50,7 +50,7 @@ export function TeacherLoginForm() {
 
     setLoading(true)
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/"
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "https://teacher.mojogroup.online/"
       const { data } = await axios.post(
         `${apiUrl.replace(/\/+$/, "")}/api/staff/portal/login`,
         { employeeId: trimmedId, password },

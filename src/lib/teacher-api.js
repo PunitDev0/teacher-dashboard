@@ -2,7 +2,7 @@
 // "Demo access" (fake token from the login screen) keeps every page on its built-in demo
 // data; a real login (token from /api/staff/portal/login) loads and saves real data.
 
-const API = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/").replace(/\/+$/, "");
+const API = (process.env.NEXT_PUBLIC_API_URL || "https://teacher.mojogroup.online/").replace(/\/+$/, "");
 
 export function getSession() {
   if (typeof window === "undefined") return { token: null, staff: null, demo: true };
